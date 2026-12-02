@@ -238,6 +238,7 @@
   <div class="card" id="queueCard">
     <h2 class="section">排隊登記</h2>
     <p class="hint" style="margin-top:-4px;">先搶先贏，登記後由行政或老闆調整順序。</p>
+    <div id="carryAllRow" style="display:none; margin-bottom:12px;"><button class="action secondary" id="carryAllBtn"></button></div>
     <div id="queueList"></div>
   </div>
 
@@ -560,23 +561,45 @@ function queueOf(key) {
 // 新登記排到最後；延續的優先名單排到最前面
 function placeEntry(d, entry, front) {
   const ranks = d.entries.filter(e => e.period === entry.period && typeof e.rank === 'number').map(e => e.rank);
+  if (d === day) fixedEvents.forEach(f => { if (typeof f.rank === 'number' && (toMinutes(f.start) < 12 * 60) === (entry.period === 'am')) ranks.push(f.rank); });
   if (ranks.length) entry.rank = front ? Math.min(...ranks) - 1 : Math.max(...ranks) + 1;
   d.entries.push(entry);
 }
 
-function moveEntry(id, dir) {
-  if (!ensureReady()) return;
-  const e = day.entries.find(x => x.id === id);
-  if (!e) return;
-  const all = queueOf(e.period);
-  const list = all.filter(x => !x.carried);
-  const i = list.findIndex(x => x.id === id);
+// 某時段的「已安排行程」清單：既定行程與同事登記放在同一條順序上，管理員可以一起上下調
+function periodItems(key) {
+  const inP = f => (toMinutes(f.start) < 12 * 60) === (key === 'am');
+  const hasRank = x => typeof x.rank === 'number';
+  const fixeds = fixedEvents.filter(inP);
+  const entries = queueOf(key).filter(e => !e.carried);
+  const fixedNew = fixeds.filter(f => !hasRank(f)).sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
+  const ranked = [
+    ...entries.filter(hasRank).map(item => ({ kind: 'entry', item })),
+    ...fixeds.filter(hasRank).map(item => ({ kind: 'fixed', item }))
+  ].sort((a, b) => a.item.rank - b.item.rank);
+  const entriesNew = entries.filter(e => !hasRank(e));
+  return [
+    ...fixedNew.map(item => ({ kind: 'fixed', item })),
+    ...ranked,
+    ...entriesNew.map(item => ({ kind: 'entry', item }))
+  ];
+}
+
+function moveItem(kind, id, dir) {
+  if (!ensureReady(true)) return;
+  const src = kind === 'fixed' ? fixedEvents.find(x => x.id === id) : day.entries.find(x => x.id === id);
+  if (!src) return;
+  const key = kind === 'fixed' ? (toMinutes(src.start) < 12 * 60 ? 'am' : 'pm') : src.period;
+  const list = periodItems(key);
+  const i = list.findIndex(x => x.kind === kind && x.item.id === id);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= list.length) return;
   [list[i], list[j]] = [list[j], list[i]];
-  list.concat(all.filter(x => x.carried)).forEach((x, k) => { x.rank = k; });
+  list.forEach((x, k) => { x.item.rank = k; });
+  day.entries.filter(e => e.period === key && e.carried).forEach((e, k) => { e.rank = list.length + k; });
   renderAll();
   saveDay();
+  saveFixed();
 }
 
 // ===== 畫面 =====
@@ -637,8 +660,8 @@ function topicText(e) {
   return e.topic || '（未填主題）';
 }
 
-// ===== 隔天登記截止（以 Apps Script 伺服器時間為準，台北時間 15:30） =====
-const CUTOFF_MINUTES = 15 * 60 + 30;
+// ===== 隔天登記截止（以 Apps Script 伺服器時間為準，台北時間 16:00） =====
+const CUTOFF_MINUTES = 16 * 60;
 let serverOffset = 0; // 伺服器時間 − 本機時間（毫秒）；取不到伺服器時間時為 0，改用本機時鐘
 
 async function syncServerTime() {
@@ -660,7 +683,7 @@ function taipeiDateStr() {
   const d = taipeiNow();
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
-// 一般同事：當天不能登記；台北時間 15:30 之後，不能再登記「下一個上班日」；管理員不受限
+// 一般同事：當天不能登記；台北時間 16:00 之後，不能再登記「下一個上班日」；管理員不受限
 function bookingClosed(ds) {
   if (isAdmin) return false;
   if (ds <= taipeiDateStr()) return true; // 當天（含更早）一律不能自行登記，需洽行政
@@ -668,7 +691,7 @@ function bookingClosed(ds) {
   const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
   const prev = prevWorkday(ds);
   const today = taipeiDateStr();
-  return prev < today || (prev === today && mins >= CUTOFF_MINUTES); // 前一個工作日 15:30 起截止（週末看下週一也已截止）
+  return prev < today || (prev === today && mins >= CUTOFF_MINUTES); // 前一個工作日 16:00 起截止（週末看下週一也已截止）
 }
 
 // 當天（含更早的日期）起，一般同事不能再編輯內容；管理員不受限
@@ -781,6 +804,9 @@ function renderQueue(ready) {
     html += periodBlockHtml(p, q, entries, nextNum);
     nextNum += entries.filter(e => !e.carried).length;
   });
+  const pending = day.entries.filter(e => !e.done && !e.carried).length;
+  $('carryAllRow').style.display = isAdmin && pending ? 'block' : 'none';
+  $('carryAllBtn').textContent = `未討論的 ${pending} 位，全部延到隔天`;
   list.innerHTML = shown ? html : '<div class="empty">老闆今天還沒有開放討論額度，請稍後再來看看。</div>';
 }
 
@@ -788,42 +814,42 @@ function renderTimeline(ready) {
   const list = $('timelineList');
   if (!ready) { list.innerHTML = skeletonHtml(2); return; }
 
-  const hasFixed = (key) => fixedEvents.some(f => (toMinutes(f.start) < 12 * 60) === (key === 'am'));
   let html = '';
   let n = 0;
   PERIODS.forEach(p => {
-    const entries = queueOf(p.key).filter(e => !e.carried);
-    const fixeds = fixedEvents
-      .filter(f => (toMinutes(f.start) < 12 * 60) === (p.key === 'am'))
-      .sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
-    if (!entries.length && !fixeds.length) return;
+    const items = periodItems(p.key);
+    if (!items.length) return;
     html += `<div class="period-sub" style="margin:${html ? '14px' : '0'} 0 8px; font-weight:700;">${p.label}</div>`;
-    fixeds.forEach(f => {
-      html += `
+    items.forEach((it, i) => {
+      const mv = (extra) => isAdmin ? `
+        <div class="btns" style="display:flex; gap:6px; flex-shrink:0;">
+          <button class="action secondary" data-act="up" data-kind="${it.kind}" data-id="${it.item.id}" ${i === 0 ? 'disabled' : ''} style="padding:7px 10px;">↑</button>
+          <button class="action secondary" data-act="down" data-kind="${it.kind}" data-id="${it.item.id}" ${i === items.length - 1 ? 'disabled' : ''} style="padding:7px 10px;">↓</button>
+          ${extra || ''}
+        </div>` : '';
+      if (it.kind === 'fixed') {
+        const f = it.item;
+        html += `
         <div class="slot fade-in">
           <span class="num-badge fixed">✦</span>
           <div class="meta">
             <div class="name">${escapeHtml(f.title)} <span class="tag tag-grey">${f.start}–${f.end}</span></div>
           </div>
-          ${isAdmin ? `<button class="action danger" data-act="deleteFixed" data-id="${f.id}">刪除</button>` : ''}
+          ${mv(`<button class="action danger" data-act="deleteFixed" data-id="${f.id}">刪除</button>`)}
         </div>`;
-    });
-    entries.forEach((e, i) => {
-      n++;
-      const mv = isAdmin ? `
-        <div class="btns" style="display:flex; gap:6px; flex-shrink:0;">
-          <button class="action secondary" data-act="up" data-id="${e.id}" ${i === 0 ? 'disabled' : ''} style="padding:7px 10px;">↑</button>
-          <button class="action secondary" data-act="down" data-id="${e.id}" ${i === entries.length - 1 ? 'disabled' : ''} style="padding:7px 10px;">↓</button>
-        </div>` : '';
-      html += `
+      } else {
+        const e = it.item;
+        n++;
+        html += `
         <div class="slot fade-in${e.done ? ' done-row' : ''}">
           <span class="num-badge">${n}</span>
           <div class="meta">
             <div class="name"><span class="nm">${escapeHtml(e.name)}</span> <span class="tag tag-grey">${e.duration} 分鐘</span>${e.done ? ' <span class="tag tag-open">✓ 已討論完</span>' : ''}</div>
             ${topicText(e) ? `<div class="topic">${escapeHtml(topicText(e))}</div>` : ''}
           </div>
-          ${mv}
+          ${mv()}
         </div>`;
+      }
     });
   });
   list.innerHTML = html || '<div class="empty">目前還沒有安排行程。</div>';
@@ -848,8 +874,8 @@ $('timelineList').addEventListener('click', (ev) => {
   if (!btn || btn.disabled) return;
   const act = btn.dataset.act;
   if (act === 'deleteFixed') deleteFixedEvent(btn.dataset.id);
-  else if (act === 'up') moveEntry(btn.dataset.id, -1);
-  else if (act === 'down') moveEntry(btn.dataset.id, 1);
+  else if (act === 'up') moveItem(btn.dataset.kind, btn.dataset.id, -1);
+  else if (act === 'down') moveItem(btn.dataset.kind, btn.dataset.id, 1);
 });
 
 function openBookForm(key, btn) {
@@ -1027,6 +1053,56 @@ async function carryOverEntry(id, btn) {
   renderAll();
   showToast(`已加入 ${fmtShort(nextDs)} 的排隊名單（優先）`);
 }
+
+// 管理員：一鍵把「還沒討論完」的人全部延到隔天上午（維持原本順序、排在最前面）
+async function carryAllPending(btn) {
+  if (!ensureReady()) return;
+  if (!isAdmin) return;
+  const dsAtStart = selectedDate;
+  const dayAtStart = day;
+  const pending = ['am', 'pm'].flatMap(k => queueOf(k)).filter(e => !e.done && !e.carried);
+  if (!pending.length) { showToast('沒有需要延期的人'); return; }
+  const nextDs = nextWorkday(dsAtStart);
+  if (!window.confirm(`確定把以下 ${pending.length} 位未討論的人，全部延到 ${fmtShort(nextDs)}？\n\n` + pending.map(e => '・' + e.name).join('\n'))) return;
+
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = '處理中…';
+  const restore = () => { btn.disabled = false; btn.textContent = label; };
+
+  let nextDay;
+  try {
+    nextDay = normalizeDay(await apiGet('queue:' + nextDs));
+  } catch (err) {
+    showToast('延到隔天失敗，請稍後再試');
+    restore();
+    return;
+  }
+
+  const base = Date.now();
+  const made = pending.map((e, i) => {
+    const c = { id: newId('e'), owner: e.owner || '', name: e.name, duration: e.duration, period: 'am', createdAt: base + i, priority: true, carriedFrom: dsAtStart };
+    if (e.topic) c.topic = e.topic;
+    return { src: e, copy: c };
+  });
+  // 由後往前放到最前面，最後的順序就和今天的排隊順序一樣
+  for (let i = made.length - 1; i >= 0; i--) placeEntry(nextDay, made[i].copy, true);
+
+  const ok = await apiSet('queue:' + nextDs, nextDay);
+  if (!ok) {
+    showToast('延到隔天失敗，請稍後再試');
+    restore();
+    return;
+  }
+  dayCache[nextDs] = nextDay;
+  if (selectedDate === nextDs) day = nextDay;
+
+  made.forEach(({ src, copy }) => { src.carried = true; src.carriedTo = nextDs; src.carriedId = copy.id; });
+  apiSet('queue:' + dsAtStart, dayAtStart).then(saved => { if (!saved) showToast('儲存失敗，請重試'); });
+  if (selectedDate === dsAtStart) renderAll();
+  showToast(`已把 ${made.length} 位延到 ${fmtShort(nextDs)}（優先）`);
+}
+$('carryAllBtn').onclick = (ev) => carryAllPending(ev.currentTarget);
 
 async function uncarryEntry(id, btn) {
   if (!ensureReady()) return;
@@ -1233,7 +1309,7 @@ function initApp() {
     setInterval(loadDay, 8000);
     setInterval(loadFixed, 8000);
     setInterval(syncServerTime, 10 * 60 * 1000);
-    // 到了 15:30 自動切換按鈕狀態（有表單開著時不打斷）
+    // 到了 16:00 自動切換按鈕狀態（有表單開著時不打斷）
     let lastClosed = null;
     setInterval(() => {
       const c = bookingClosed(selectedDate);
