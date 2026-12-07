@@ -660,8 +660,8 @@ function topicText(e) {
   return e.topic || '（未填主題）';
 }
 
-// ===== 隔天登記截止（以 Apps Script 伺服器時間為準，台北時間 16:00） =====
-const CUTOFF_MINUTES = 16 * 60;
+// ===== 隔天登記截止（以 Apps Script 伺服器時間為準，台北時間 17:00） =====
+const CUTOFF_MINUTES = 17 * 60;
 let serverOffset = 0; // 伺服器時間 − 本機時間（毫秒）；取不到伺服器時間時為 0，改用本機時鐘
 
 async function syncServerTime() {
@@ -683,7 +683,7 @@ function taipeiDateStr() {
   const d = taipeiNow();
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
-// 一般同事：當天不能登記；台北時間 16:00 之後，不能再登記「下一個上班日」；管理員不受限
+// 一般同事：當天不能登記；台北時間 17:00 之後，不能再登記「下一個上班日」；管理員不受限
 function bookingClosed(ds) {
   if (isAdmin) return false;
   if (ds <= taipeiDateStr()) return true; // 當天（含更早）一律不能自行登記，需洽行政
@@ -691,7 +691,7 @@ function bookingClosed(ds) {
   const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
   const prev = prevWorkday(ds);
   const today = taipeiDateStr();
-  return prev < today || (prev === today && mins >= CUTOFF_MINUTES); // 前一個工作日 16:00 起截止（週末看下週一也已截止）
+  return prev < today || (prev === today && mins >= CUTOFF_MINUTES); // 前一個工作日 17:00 起截止（週末看下週一也已截止）
 }
 
 // 當天（含更早的日期）起，一般同事不能再編輯內容；管理員不受限
@@ -1309,7 +1309,7 @@ function initApp() {
     setInterval(loadDay, 8000);
     setInterval(loadFixed, 8000);
     setInterval(syncServerTime, 10 * 60 * 1000);
-    // 到了 16:00 自動切換按鈕狀態（有表單開著時不打斷）
+    // 到了 17:00 自動切換按鈕狀態（有表單開著時不打斷）
     let lastClosed = null;
     setInterval(() => {
       const c = bookingClosed(selectedDate);
